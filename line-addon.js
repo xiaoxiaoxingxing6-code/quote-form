@@ -5,12 +5,11 @@
  *   <script src="line-addon.js"></script>
  * 不需要修改表單原本的程式。找不到對應欄位時，這支外掛什麼都不做，表單照常運作。
  *
- * 做兩件事：
- *  1. 從「檢驗建議單」開啟時（網址帶 src=advice），自動帶入信件主旨、產品類別、
- *     公司營業項目與建議內容。欄位已有內容就不覆蓋，聯絡資料一律不碰。
+ * 做兩件事（都不需要改後端程式，答案附在「訊息」欄最後，業務在原本的訊息內容就看得到）：
+ *  1. 在「產品名稱」下方加兩題（選填）：「這次送驗最主要的原因」「有沒有指定要驗的項目」，
+ *     送出時附上：「送驗原因：…」「指定項目：…」。
  *  2. 在「訊息」欄下方加一題「下次送驗提醒」（3／6／12 個月或不需要），
- *     送出時把選擇附在訊息最後一行：「下次送驗提醒：6 個月後」，
- *     服務小幫手讀這一行來排提醒；不需要改後端程式。
+ *     送出時附在訊息最後一行：「下次送驗提醒：6 個月後」，服務小幫手讀這一行來排提醒。
  */
 (function () {
   'use strict';
@@ -18,68 +17,41 @@
   var REMIND_RE = /\n*下次送驗提醒：.*$/;
   var REMIND_OPTS = [['', '不需要提醒'], ['3', '3 個月後提醒我'], ['6', '6 個月後提醒我'], ['12', '12 個月後提醒我']];
 
+  var NEED_RE = /\n*(送驗原因：[^\n]*|指定項目：[^\n]*)(\n(送驗原因：[^\n]*|指定項目：[^\n]*))*\s*$/;
+  var REASONS = ['準備上市新產品', '通路或客戶要求提供報告', '產品被抽驗不合格、客訴或退貨', '定期自主檢驗', '配方、原料或包材變更', '要做營養標示或包裝標示', '外銷', '其他'];
+  var SPECS = ['有，對方給了清單', '有大概方向', '不確定，請專人建議'];
+  var REASON_TIP = { '產品被抽驗不合格、客訴或退貨': '屬於急件，專人會優先與您聯繫。', '外銷': '請在訊息中註明外銷國家，專人會確認當地法規要求。', '通路或客戶要求提供報告': '若對方有指定檢驗項目，請貼在下方「需要檢驗的項目」。' };
+  var SPEC_TIP = { '有，對方給了清單': '請把清單貼在下方「需要檢驗的項目」，客服會依清單報價。', '有大概方向': '可把想驗的方向寫在「需要檢驗的項目」，寫不完整也沒關係。', '不確定，請專人建議': '「需要檢驗的項目」留空即可，專人會依您的產品建議。' };
+
   function $(sel) { return document.querySelector(sel); }
-  function clip(v, n) { return String(v || '').slice(0, n); }
 
-  // ---------- 1. 建議單帶入 ----------
-  var adviceApplied = false;
-  var adviceBiz = '';
-  var bizTouched = false;
-
-  function readAdvice() {
-    var p = new URLSearchParams(location.search);
-    var st = p.get('liff.state');
-    if (st) p = new URLSearchParams(st.replace(/^[^?]*\?/, ''));
-    return p.get('src') === 'advice' ? p : null;
+  // ---------- 3. 送驗原因、指定項目 ----------
+  function makeSelect(id, title, opts, tips) {
+    var wrap = document.createElement('div');
+    wrap.className = 'field';
+    wrap.id = 'field-' + id;
+    var label = document.createElement('label');
+    label.setAttribute('for', id);
+    label.innerHTML = title + '<span class="hint">選填</span>';
+    var sel = document.createElement('select');
+    sel.id = id;
+    var first = document.createElement('option'); first.value = ''; first.textContent = '請選擇'; sel.appendChild(first);
+    opts.forEach(function (o) { var op = document.createElement('option'); op.value = o; op.textContent = o; sel.appendChild(op); });
+    var help = document.createElement('div');
+    help.setAttribute('style', 'font-size:12.5px;color:#7d6a60;margin-top:4px;');
+    help.hidden = true;
+    sel.addEventListener('change', function () { var t = tips[sel.value] || ''; help.textContent = t; help.hidden = !t; });
+    wrap.appendChild(label); wrap.appendChild(sel); wrap.appendChild(help);
+    return wrap;
   }
-
-  function checkBiz() {
-    if (!adviceBiz || bizTouched) return;
-    var boxes = document.querySelectorAll('input[name="bizCategories"]');
-    for (var i = 0; i < boxes.length; i++) if (boxes[i].value === adviceBiz) boxes[i].checked = true;
-  }
-
-  function applyAdvice() {
-    if (adviceApplied) return;
-    var p = readAdvice();
-    if (!p) return;
-    var subject = $('#subject'), product = $('#productName'), message = $('#message'), testItems = $('#testItems');
-    if (!message) { console.warn('[line-addon] 找不到 #message，略過建議單帶入'); adviceApplied = true; return; }
-    adviceApplied = true;
-    var ind = clip(p.get('ind'), 10);
-    var type = clip(p.get('type'), 40);
-    adviceBiz = ind;
-    checkBiz();
-    if (subject && !subject.value) {
-      for (var i = 0; i < subject.options.length; i++) {
-        if (subject.options[i].value && subject.options[i].text.indexOf('報價') >= 0) { subject.value = subject.options[i].value; break; }
-      }
-      subject.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-    if (product && !product.value.trim() && type) product.value = type;
-    var tests = clip(p.get('tests'), 400);
-    var lines = [
-      '【台美檢驗建議單】' + (ind ? ind + '類' : ''),
-      '業者類別：' + clip(p.get('role'), 40),
-      '產品類別：' + type,
-      '送驗目的：' + clip(p.get('goal'), 120),
-    ];
-    // 正式版表單有「需要檢驗的項目」欄位：建議檢驗類別放那裡；沒有這個欄位時才併入訊息
-    if (testItems) { if (!testItems.value.trim()) testItems.value = tests; }
-    else lines.push('建議檢驗類別：' + tests);
-    var svc = clip(p.get('svc'), 200);
-    if (svc) lines.push('希望協助：' + svc);
-    lines.push('（以上由檢驗建議單帶入，可自行修改或補充）');
-    if (!message.value.trim()) message.value = lines.join('\n');
-    message.style.minHeight = '200px';
-    var form = message.form || message.closest('form');
-    if (form && !document.getElementById('lineAddonNote')) {
-      var note = document.createElement('div');
-      note.id = 'lineAddonNote';
-      note.setAttribute('style', 'background:#fff4f5;border:1.5px solid #e8a9b4;color:#6b3a2a;border-radius:12px;padding:12px 14px;font-size:13.5px;line-height:1.6;margin-bottom:14px;');
-      note.textContent = '已帶入您的「檢驗建議單」內容（信件主旨、產品類別、需要檢驗的項目、訊息）。請確認產品名稱，補上聯絡資料後送出。';
-      form.parentNode.insertBefore(note, form);
-    }
+  function addNeedFields() {
+    var product = $('#productName');
+    if (!product || document.getElementById('needReason')) return;
+    var field = product.closest('.field') || product.parentNode;
+    var a = makeSelect('needReason', '這次送驗最主要的原因', REASONS, REASON_TIP);
+    var b = makeSelect('needSpec', '有沒有指定要驗的項目', SPECS, SPEC_TIP);
+    field.parentNode.insertBefore(a, field.nextSibling);
+    a.parentNode.insertBefore(b, a.nextSibling);
   }
 
   // ---------- 2. 下次送驗提醒 ----------
@@ -105,11 +77,17 @@
     field.parentNode.insertBefore(wrap, field.nextSibling);
   }
 
+  // 送出前把三題的答案附在訊息最後；先拿掉上次附加的內容，重送也不會重複
   function applyReminder() {
-    var message = $('#message'), sel = document.getElementById('remindMonths');
-    if (!message || !sel) return;
-    var base = message.value.replace(REMIND_RE, '');
-    message.value = sel.value ? base.replace(/\s+$/, '') + '\n' + REMIND_PREFIX + sel.value + ' 個月後' : base;
+    var message = $('#message');
+    if (!message) return;
+    var sel = document.getElementById('remindMonths'), reason = document.getElementById('needReason'), spec = document.getElementById('needSpec');
+    var base = message.value.replace(REMIND_RE, '').replace(NEED_RE, '').replace(/\s+$/, '');
+    var add = [];
+    if (reason && reason.value) add.push('送驗原因：' + reason.value);
+    if (spec && spec.value) add.push('指定項目：' + spec.value);
+    if (sel && sel.value) add.push(REMIND_PREFIX + sel.value + ' 個月後');
+    message.value = add.length ? (base ? base + '\n' : '') + add.join('\n') : base;
   }
 
   // 在表單自己的送出程式之前（捕獲階段）寫入提醒選擇；重送也不會重複附加
@@ -118,17 +96,15 @@
     var b = e.target && e.target.closest && e.target.closest('button[type="submit"], input[type="submit"], #submitBtn');
     if (b && b.form && b.form.querySelector('#message')) applyReminder();
   }, true);
-  document.addEventListener('change', function (e) { if (e.target && e.target.name === 'bizCategories' && e.isTrusted) bizTouched = true; }, true);
 
   function boot() {
+    addNeedFields();
     addReminderField();
-    applyAdvice();
-    // 在 LINE 裡開啟時，參數要等 liff.init() 完成才回到網址上；表單也可能在之後才帶入上次資料，所以持續檢查 15 秒
+    // 表單欄位可能在 liff.init() 之後才出現，所以持續檢查 15 秒
     var n = 0;
     var timer = setInterval(function () {
+      addNeedFields();
       addReminderField();
-      applyAdvice();
-      checkBiz();
       if (++n >= 30) clearInterval(timer);
     }, 500);
   }
